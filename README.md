@@ -42,8 +42,10 @@ Lunar and religious holidays move every year. Easter and Thanksgiving are calcul
 Pi 1.10 or later is required.
 
 ```sh
-pi install git:github.com/<owner>/pi-shenanigans
+pi install git:github.com/shermanhui/pi-shenanigans
 ```
+
+Installing the package turns on every delight in it. To switch one off, run `pi config` and disable it there.
 
 To work on it from a local clone, install the folder instead. Pi loads it in place, so your edits take effect after `/reload`.
 
