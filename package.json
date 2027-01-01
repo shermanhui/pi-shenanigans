@@ -1,7 +1,7 @@
 {
 	"name": "pi-shenanigans",
 	"version": "0.1.0",
-	"description": "Small UI delights for the pi coding agent, starting with a festive spinner: whimsical working verbs, holiday themes with animated effects, and a turn timer.",
+	"description": "Small UI delights for the pi coding agent: a festive spinner with whimsical working verbs and holiday effects, and a one-line status footer.",
 	"license": "MIT",
 	"repository": {
 		"type": "git",
@@ -13,6 +13,7 @@
 		"pi-package",
 		"pi",
 		"spinner",
+		"status-line",
 		"holidays"
 	],
 	"files": [
@@ -23,7 +24,8 @@
 	],
 	"pi": {
 		"extensions": [
-			"./extensions/festive-spinner/index.ts"
+			"./extensions/festive-spinner/index.ts",
+			"./extensions/status-line/index.ts"
 		]
 	},
 	"scripts": {
