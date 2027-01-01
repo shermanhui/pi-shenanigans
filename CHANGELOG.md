@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Status line: a one-line footer with the model and thinking level, context use, token counts and cache use, path, and session cost. The cost gets a `(sub)` label on subscription-backed logins such as Claude Pro/Max and Kimi Coding.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added

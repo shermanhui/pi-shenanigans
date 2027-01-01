@@ -37,6 +37,23 @@ Lunar and religious holidays move every year. Easter and Thanksgiving are calcul
 - `/verbs preview 2027-02-06` pretends it is that date until you run `/verbs preview off`.
 - `/verbs demo` plays every effect live above the editor. Add a holiday id or effect name, such as `/verbs demo christmas`, to loop just that one, and use `/verbs demo stop` to end it.
 
+### Status line
+
+The status line replaces pi's built-in two-line footer with one line:
+
+```
+deepseek/deepseek-v4.1-flash-1214 high | ctx 2.0% 20k/1.0M auto | ↑46k ↓9.7k R341k cache 97.2% last | ~/Workspace/inventoria (main) | $0.0108
+```
+
+- The model name comes first, followed by the thinking level when the model supports reasoning.
+- `ctx` shows how full the context window is: the percentage, tokens in use, window size, and `auto` when automatic compaction is on or `manual` when it is off. It turns yellow above 70% and red above 90%.
+- `↑` is input tokens sent to the model, `↓` is output tokens generated, `R` is tokens read from the prompt cache, and `W` is tokens written to it. `cache ... last` is the cache hit rate of the latest model reply, not the average over the session. The rate stays hidden until the session has used the cache.
+- The path is relative to home, with the git branch in parentheses and the session name after a bullet when there is one.
+- The cost is the session total, with 4 decimals below $0.10 and 3 above. On a subscription-backed login, such as Claude Pro/Max or Kimi Coding, it adds `(sub)` to remind you the dollar figure is an estimate and not a charge.
+- Token counts have priority over the path on narrow terminals: the line tries both, then the token counts only, then the path only, so the model, context and cost stay visible. Statuses other extensions set with `setStatus()` follow the cost on the same line when there is room. The line is cut with `...` only when even the model, context and cost do not fit.
+
+The status line replaces the built-in footer, so pi's usual path and stats line is not shown while it is enabled. Compared with the built-in footer, it does not show the provider prefix when more than one provider is configured, does not show the `→ routed model` arrow for virtual models, and does not show Radius `(sub)` or `(payg)` labels. Disable the extension in `pi config` to get the built-in footer back.
+
 ## Install
 
 Pi 1.10 or later is required.
@@ -86,4 +103,4 @@ The code is TypeScript that pi loads directly, so there is no build step. Tests 
 npm test
 ```
 
-Each delight lives in its own folder under `extensions/` and is listed in the `pi.extensions` field of `package.json`.
+Each delight lives in its own folder under `extensions/` and is listed in the `pi.extensions` field of `package.json`. After adding or editing a delight, run `/reload` in pi to load it in the current session.
