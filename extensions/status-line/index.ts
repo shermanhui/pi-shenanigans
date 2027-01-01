@@ -9,62 +9,33 @@
  *
  * The cost uses 4 decimals below $0.10 and 3 above. On a subscription-backed
  * login (for example Claude Pro/Max or Kimi Coding) it gets a "(sub)" label so
- * it is clear the dollar figure is an estimate, not a charge. Extension status lines are
- * appended to the same line when another extension sets them. The whole line
- * is cut with "..." when the terminal is too narrow.
+ * it is clear the dollar figure is an estimate, not a charge.
+ *
+ * On narrow terminals the path is dropped first, then the token counts, so the
+ * model, context and cost stay visible. Extension status lines are appended on
+ * the same line when there is room. The final line is cut with "..." only when
+ * even the required parts do not fit.
  *
  * After editing this file, run /reload in pi.
  */
 
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import { getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
 	billingLabel,
+	chooseOptionalSegments,
 	collectSessionUsage,
+	contextColor,
+	FOOTER_SEPARATOR,
+	FOOTER_SEPARATOR_WIDTH,
 	formatContext,
 	formatCost,
 	formatCwdForFooter,
+	formatPathLabel,
 	formatTokenStats,
+	sanitizeStatusText,
 } from "./format.ts";
-
-/**
- * Read only the credential type per provider from auth.json, never the secret
- * values. Cached briefly so a subscription provider does not read the file on
- * every footer frame.
- */
-let credentialTypesCache: { at: number; types: Record<string, string> } | undefined;
-function readCredentialTypes(): Record<string, string> {
-	const now = Date.now();
-	if (credentialTypesCache && now - credentialTypesCache.at < 5000) return credentialTypesCache.types;
-
-	const types: Record<string, string> = {};
-	try {
-		const parsed: unknown = JSON.parse(readFileSync(join(getAgentDir(), "auth.json"), "utf8"));
-		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-			for (const [providerId, credential] of Object.entries(parsed as Record<string, unknown>)) {
-				if (credential && typeof credential === "object") {
-					const type = (credential as { type?: unknown }).type;
-					if (typeof type === "string") types[providerId] = type;
-				}
-			}
-		}
-	} catch {
-		// A missing or unreadable auth.json means there is no stored credential to classify.
-	}
-	credentialTypesCache = { at: now, types };
-	return types;
-}
-
-/** Remove control characters from text set by other extensions with setStatus(). */
-function sanitizeStatusText(text: string): string {
-	return text
-		.replace(/[\r\n\t]/g, " ")
-		.replace(/ +/g, " ")
-		.trim();
-}
 
 export default function (pi: ExtensionAPI) {
 	let activeTui: { requestRender(): void } | undefined;
@@ -82,6 +53,14 @@ export default function (pi: ExtensionAPI) {
 			activeTui = tui;
 			const unsubscribe = footerData.onBranchChange(() => tui.requestRender());
 
+			// The footer renders on every frame, so cache the expensive session reads
+			// and only recompute when the session moves to a new leaf or model.
+			let cachedLeafId: string | null | undefined;
+			let cachedSessionUsage: ReturnType<typeof collectSessionUsage> | undefined;
+			let cachedContextKey: string | undefined;
+			let cachedContextUsage: ReturnType<typeof ctx.getContextUsage> | undefined;
+			let cachedAutoCompact: { at: number; value: boolean } | undefined;
+
 			const footer: Component & { dispose(): void } = {
 				dispose() {
 					unsubscribe();
@@ -90,18 +69,37 @@ export default function (pi: ExtensionAPI) {
 				invalidate() {},
 				render(width: number): string[] {
 					const dim = (text: string) => theme.fg("dim", text);
-					const separator = dim(" | ");
 
 					const model = ctx.model;
 					const modelLabel = model
 						? model.reasoning
-							? `${model.id} ${ctx.thinkingLevel ?? pi.getThinkingLevel()}`
+							? `${model.id} ${pi.getThinkingLevel()}`
 							: model.id
 						: "no-model";
 
-					const usage = ctx.getContextUsage();
+					const sessionManager = ctx.sessionManager;
+					const leafId = sessionManager.getLeafId();
+
+					if (cachedSessionUsage === undefined || leafId !== cachedLeafId) {
+						cachedSessionUsage = collectSessionUsage(sessionManager.getEntries());
+						cachedLeafId = leafId;
+					}
+					const { totals, latestCacheHitRate } = cachedSessionUsage;
+
+					const contextKey = `${sessionManager.getSessionId()}:${leafId ?? ""}:${model?.provider ?? ""}:${model?.id ?? ""}:${model?.contextWindow ?? 0}`;
+					if (contextKey !== cachedContextKey) {
+						cachedContextUsage = ctx.getContextUsage();
+						cachedContextKey = contextKey;
+					}
+					const usage = cachedContextUsage;
 					const contextWindow = usage?.contextWindow ?? model?.contextWindow ?? 0;
-					const autoCompact = pi.getSettings().compaction?.enabled ?? true;
+
+					const now = Date.now();
+					if (!cachedAutoCompact || now - cachedAutoCompact.at >= 1000) {
+						cachedAutoCompact = { at: now, value: pi.getSettings().compaction?.enabled ?? true };
+					}
+					const autoCompact = cachedAutoCompact.value;
+
 					const contextLabel = formatContext(
 						usage?.tokens ?? null,
 						contextWindow,
@@ -109,40 +107,57 @@ export default function (pi: ExtensionAPI) {
 						autoCompact,
 					);
 					const percent = usage?.percent ?? null;
-					const contextColor: "dim" | "warning" | "error" =
-						percent !== null && percent > 90 ? "error" : percent !== null && percent > 70 ? "warning" : "dim";
-					const contextSegment = theme.fg(contextColor, contextLabel);
 
-					const { totals, latestCacheHitRate } = collectSessionUsage(ctx.sessionManager.getEntries());
-					const statsSegment = dim(formatTokenStats(totals, latestCacheHitRate));
+					const statsLabel = formatTokenStats(totals, latestCacheHitRate);
 
 					const provider = model ? ctx.modelRegistry.getProvider(model.provider) : undefined;
 					const oauthIsSubscription = provider?.auth.oauth?.isSubscription === true;
-					const storedCredentialType =
-						model && oauthIsSubscription && model.provider !== "kimi-coding"
-							? readCredentialTypes()[model.provider]
-							: undefined;
-					const costLabel = model
-						? billingLabel(model.provider, oauthIsSubscription, storedCredentialType)
-						: undefined;
-					const costSegment = dim(costLabel ? `${formatCost(totals.cost)} ${costLabel}` : formatCost(totals.cost));
+					const usingOAuth = model ? ctx.modelRegistry.isUsingOAuth(model) : false;
+					const costLabel = model ? billingLabel(model.provider, usingOAuth, oauthIsSubscription) : undefined;
+					const costText = costLabel ? `${formatCost(totals.cost)} ${costLabel}` : formatCost(totals.cost);
 
-					const cwd = formatCwdForFooter(ctx.sessionManager.getCwd(), home);
-					const branch = footerData.getGitBranch();
-					const sessionName = ctx.sessionManager.getSessionName();
-					let pathLabel = branch ? `${cwd} (${branch})` : cwd;
-					if (sessionName) pathLabel += ` • ${sessionName}`;
-					const pathSegment = dim(pathLabel);
+					const cwd = formatCwdForFooter(sessionManager.getCwd(), home);
+					const pathLabel = formatPathLabel(cwd, footerData.getGitBranch(), sessionManager.getSessionName());
 
-					const segments = [dim(modelLabel), contextSegment, statsSegment, pathSegment, costSegment];
+					const modelWidth = visibleWidth(modelLabel);
+					const contextWidth = visibleWidth(contextLabel);
+					const costWidth = visibleWidth(costText);
+					const requiredWidth = modelWidth + contextWidth + costWidth;
+					const requiredFits = requiredWidth + FOOTER_SEPARATOR_WIDTH * 2 <= width;
+					const included = requiredFits
+						? chooseOptionalSegments(
+								requiredWidth,
+								{ stats: visibleWidth(statsLabel), path: visibleWidth(pathLabel) },
+								width,
+							)
+						: [];
+
+					let modelText = modelLabel;
+					if (!requiredFits) {
+						const availableForModel = width - contextWidth - costWidth - FOOTER_SEPARATOR_WIDTH * 2;
+						modelText = availableForModel >= 4 ? truncateToWidth(modelLabel, availableForModel, "...") : "";
+					}
+
+					const parts: string[] = [];
+					if (modelText.length > 0) parts.push(dim(modelText));
+					parts.push(theme.fg(contextColor(percent), contextLabel));
+					if (included.includes("stats")) parts.push(dim(statsLabel));
+					if (included.includes("path")) parts.push(dim(pathLabel));
+					parts.push(dim(costText));
+					let line = parts.join(dim(FOOTER_SEPARATOR));
 
 					const statuses = Array.from(footerData.getExtensionStatuses().entries())
 						.sort(([first], [second]) => first.localeCompare(second))
 						.map(([, text]) => sanitizeStatusText(text))
 						.filter((text) => text.length > 0);
-					if (statuses.length > 0) segments.push(dim(statuses.join(" ")));
+					if (statuses.length > 0) {
+						const remaining = width - visibleWidth(line) - FOOTER_SEPARATOR_WIDTH;
+						if (remaining > 0) {
+							const statusText = truncateToWidth(statuses.join(" "), remaining, "...");
+							if (statusText.length > 0) line += dim(FOOTER_SEPARATOR) + dim(statusText);
+						}
+					}
 
-					const line = segments.join(separator);
 					return [truncateToWidth(line, width, dim("..."))];
 				},
 			};

@@ -3,12 +3,16 @@ import { sep } from "node:path";
 import { test } from "node:test";
 import {
 	billingLabel,
+	chooseOptionalSegments,
 	collectSessionUsage,
+	contextColor,
 	formatContext,
 	formatCost,
 	formatCwdForFooter,
+	formatPathLabel,
 	formatTokens,
 	formatTokenStats,
+	sanitizeStatusText,
 } from "../extensions/status-line/format.ts";
 
 test("formatTokens matches pi's compact token counts", () => {
@@ -37,6 +41,16 @@ test("formatContext shows percent, used tokens, window and compaction mode", () 
 	assert.equal(formatContext(0, 0, null, true), "ctx ? auto");
 });
 
+test("contextColor uses warning above 70 and error above 90", () => {
+	assert.equal(contextColor(null), "dim");
+	assert.equal(contextColor(0), "dim");
+	assert.equal(contextColor(70), "dim");
+	assert.equal(contextColor(70.1), "warning");
+	assert.equal(contextColor(90), "warning");
+	assert.equal(contextColor(90.1), "error");
+	assert.equal(contextColor(100), "error");
+});
+
 test("formatTokenStats shows input, output, cache reads, writes and the latest hit rate", () => {
 	const stats = formatTokenStats({ input: 45693, output: 9735, cacheRead: 340736, cacheWrite: 0 }, 97.2117);
 	assert.equal(stats, "↑46k ↓9.7k R341k cache 97.2% last");
@@ -48,7 +62,23 @@ test("formatTokenStats shows input, output, cache reads, writes and the latest h
 	);
 });
 
-test("collectSessionUsage sums every usage record and tracks the latest cache rate", () => {
+test("formatTokenStats hides the cache rate until the session has used the cache", () => {
+	assert.equal(formatTokenStats({ input: 1000, output: 500, cacheRead: 0, cacheWrite: 0 }, 88.8), "↑1.0k ↓500");
+});
+
+test("chooseOptionalSegments keeps required parts and prefers tokens over the path", () => {
+	const equal = { stats: 10, path: 10 };
+	assert.deepEqual(chooseOptionalSegments(30, equal, 70), ["stats", "path"]);
+	assert.deepEqual(chooseOptionalSegments(30, equal, 60), ["stats"]);
+	assert.deepEqual(chooseOptionalSegments(30, equal, 45), []);
+
+	// A short path can still fit when the longer token stats do not.
+	assert.deepEqual(chooseOptionalSegments(30, { stats: 20, path: 5 }, 44), ["path"]);
+	assert.deepEqual(chooseOptionalSegments(30, { stats: 10, path: 0 }, 50), ["stats"]);
+	assert.deepEqual(chooseOptionalSegments(30, { stats: 0, path: 0 }, 100), []);
+});
+
+test("collectSessionUsage sums every usage record", () => {
 	const entries = [
 		{
 			type: "message",
@@ -74,6 +104,10 @@ test("collectSessionUsage sums every usage record and tracks the latest cache ra
 			usage: { input: 50, output: 25, cacheRead: 0, cacheWrite: 0, cost: { total: 0.0002 } },
 		},
 		{
+			type: "branch_summary",
+			usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: { total: 0.0001 } },
+		},
+		{
 			type: "message",
 			message: {
 				role: "assistant",
@@ -83,11 +117,20 @@ test("collectSessionUsage sums every usage record and tracks the latest cache ra
 	];
 
 	const result = collectSessionUsage(entries);
-	assert.deepEqual(result.totals, { input: 1650, output: 325, cacheRead: 8000, cacheWrite: 500, cost: 0.0173 });
+	assert.deepEqual(
+		{
+			input: result.totals.input,
+			output: result.totals.output,
+			cacheRead: result.totals.cacheRead,
+			cacheWrite: result.totals.cacheWrite,
+		},
+		{ input: 1660, output: 330, cacheRead: 8000, cacheWrite: 500 },
+	);
+	assert.ok(Math.abs(result.totals.cost - 0.0174) < 1e-12);
 	assert.equal(result.latestCacheHitRate, 0);
 });
 
-test("collectSessionUsage keeps the cache rate of the last reply that had prompt tokens", () => {
+test("collectSessionUsage computes the cache rate of the final assistant reply", () => {
 	const entries = [
 		{
 			type: "message",
@@ -102,17 +145,55 @@ test("collectSessionUsage keeps the cache rate of the last reply that had prompt
 	assert.ok(Math.abs(result.latestCacheHitRate - 88.888888) < 0.001);
 });
 
+test("collectSessionUsage clears the cache rate when the final reply had no prompt tokens", () => {
+	const entries = [
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				usage: { input: 1000, output: 200, cacheRead: 8000, cacheWrite: 0, cost: { total: 0.01 } },
+			},
+		},
+		{
+			type: "message",
+			message: {
+				role: "assistant",
+				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+			},
+		},
+	];
+	const result = collectSessionUsage(entries);
+	assert.equal(result.latestCacheHitRate, undefined);
+});
+
 test("billingLabel marks subscription-backed auth only", () => {
-	assert.equal(billingLabel("kimi-coding", false, undefined), "(sub)");
-	assert.equal(billingLabel("anthropic", true, "oauth"), "(sub)");
-	assert.equal(billingLabel("anthropic", true, "api_key"), undefined);
-	assert.equal(billingLabel("openrouter", false, "oauth"), undefined);
-	assert.equal(billingLabel("anthropic", true, undefined), undefined);
+	assert.equal(billingLabel("kimi-coding", false, false), "(sub)");
+	assert.equal(billingLabel("anthropic", true, true), "(sub)");
+	assert.equal(billingLabel("anthropic", false, true), undefined);
+	assert.equal(billingLabel("anthropic", true, false), undefined);
+	assert.equal(billingLabel("openrouter", true, false), undefined);
 });
 
 test("formatCwdForFooter replaces the home folder with ~", () => {
-	assert.equal(formatCwdForFooter("/Users/sherman/Workspace/inventoria", "/Users/sherman"), `~${sep}Workspace${sep}inventoria`);
+	assert.equal(
+		formatCwdForFooter("/Users/sherman/Workspace/inventoria", "/Users/sherman"),
+		`~${sep}Workspace${sep}inventoria`,
+	);
 	assert.equal(formatCwdForFooter("/Users/sherman", "/Users/sherman"), "~");
 	assert.equal(formatCwdForFooter("/tmp/project", "/Users/sherman"), "/tmp/project");
 	assert.equal(formatCwdForFooter("/tmp/project", undefined), "/tmp/project");
+});
+
+test("formatPathLabel adds the branch and session name", () => {
+	assert.equal(formatPathLabel("~/Workspace/inventoria", "main", undefined), "~/Workspace/inventoria (main)");
+	assert.equal(formatPathLabel("~/Workspace/inventoria", null, "Groceries"), "~/Workspace/inventoria • Groceries");
+	assert.equal(
+		formatPathLabel("~/Workspace/inventoria", "main", "Groceries"),
+		"~/Workspace/inventoria (main) • Groceries",
+	);
+	assert.equal(formatPathLabel("~/Workspace/inventoria", null, undefined), "~/Workspace/inventoria");
+});
+
+test("sanitizeStatusText removes control characters and extra spaces", () => {
+	assert.equal(sanitizeStatusText(" a\r\nb\t\tc  d "), "a b c d");
 });

@@ -5,6 +5,9 @@
 
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
+export const FOOTER_SEPARATOR = " | ";
+export const FOOTER_SEPARATOR_WIDTH = FOOTER_SEPARATOR.length;
+
 export interface TokenTotals {
 	input: number;
 	output: number;
@@ -34,19 +37,31 @@ export interface SessionUsage {
 	latestCacheHitRate: number | undefined;
 }
 
+export type ContextColor = "dim" | "warning" | "error";
+
+export type OptionalFooterSegment = "stats" | "path";
+
 /**
- * Match pi's built-in subscription label where an extension can see it. Kimi
- * Coding is always subscription-backed; other providers only when an OAuth
- * login is stored, not an API key.
+ * Match pi's built-in subscription label using the same checks as
+ * ModelRegistry.isUsingSubscription. Kimi Coding is always subscription-backed;
+ * other providers only when the current credential is an OAuth login backed by
+ * a subscription.
  */
 export function billingLabel(
 	providerId: string,
+	usingOAuth: boolean,
 	oauthIsSubscription: boolean,
-	storedCredentialType: string | undefined,
 ): string | undefined {
 	if (providerId === "kimi-coding") return "(sub)";
-	if (oauthIsSubscription && storedCredentialType === "oauth") return "(sub)";
+	if (usingOAuth && oauthIsSubscription) return "(sub)";
 	return undefined;
+}
+
+/** Same warning and error thresholds as pi's built-in footer. */
+export function contextColor(percent: number | null): ContextColor {
+	if (percent !== null && percent > 90) return "error";
+	if (percent !== null && percent > 70) return "warning";
+	return "dim";
 }
 
 /** Compact token count, the same way pi's built-in footer shows them. */
@@ -76,13 +91,45 @@ export function formatContext(
 	return `ctx ${percent.toFixed(1)}% ${formatTokens(tokens)}/${formatTokens(contextWindow)} ${mode}`;
 }
 
-/** Token counts for the session, with the cache hit rate of the latest reply. */
+/**
+ * Token counts for the session, with the cache hit rate of the latest reply.
+ * The rate stays hidden until the session has used the prompt cache, matching
+ * pi's built-in footer.
+ */
 export function formatTokenStats(totals: TokenTotals, latestCacheHitRate?: number): string {
 	const parts = [`↑${formatTokens(totals.input)}`, `↓${formatTokens(totals.output)}`];
 	if (totals.cacheRead) parts.push(`R${formatTokens(totals.cacheRead)}`);
 	if (totals.cacheWrite) parts.push(`W${formatTokens(totals.cacheWrite)}`);
-	if (latestCacheHitRate !== undefined) parts.push(`cache ${latestCacheHitRate.toFixed(1)}% last`);
+	const usedCache = totals.cacheRead > 0 || totals.cacheWrite > 0;
+	if (latestCacheHitRate !== undefined && usedCache) parts.push(`cache ${latestCacheHitRate.toFixed(1)}% last`);
 	return parts.join(" ");
+}
+
+/**
+ * Pick which optional footer parts fit beside the required model, context and
+ * cost parts. Token counts have priority over the path; the required parts are
+ * never dropped here.
+ */
+export function chooseOptionalSegments(
+	requiredWidth: number,
+	optionalWidths: { stats: number; path: number },
+	width: number,
+): OptionalFooterSegment[] {
+	const fits = (stats: boolean, path: boolean): boolean => {
+		const segmentCount = 3 + (stats ? 1 : 0) + (path ? 1 : 0);
+		const total =
+			requiredWidth +
+			(stats ? optionalWidths.stats : 0) +
+			(path ? optionalWidths.path : 0) +
+			FOOTER_SEPARATOR_WIDTH * (segmentCount - 1);
+		return total <= width;
+	};
+	const hasStats = optionalWidths.stats > 0;
+	const hasPath = optionalWidths.path > 0;
+	if (hasStats && hasPath && fits(true, true)) return ["stats", "path"];
+	if (hasStats && fits(true, false)) return ["stats"];
+	if (hasPath && fits(false, true)) return ["path"];
+	return [];
 }
 
 /**
@@ -110,8 +157,7 @@ export function collectSessionUsage(entries: Iterable<SessionEntryLike>): Sessio
 				add(entry.message.usage);
 				const usage = entry.message.usage;
 				const promptTokens = (usage?.input ?? 0) + (usage?.cacheRead ?? 0) + (usage?.cacheWrite ?? 0);
-				latestCacheHitRate =
-					promptTokens > 0 ? ((usage?.cacheRead ?? 0) / promptTokens) * 100 : undefined;
+				latestCacheHitRate = promptTokens > 0 ? ((usage?.cacheRead ?? 0) / promptTokens) * 100 : undefined;
 			} else if (entry.message.role === "toolResult") {
 				add(entry.message.usage);
 			}
@@ -136,4 +182,19 @@ export function formatCwdForFooter(cwd: string, home: string | undefined): strin
 
 	if (!isInsideHome) return cwd;
 	return relativeToHome === "" ? "~" : `~${sep}${relativeToHome}`;
+}
+
+/** Path, git branch and session name, in the same order as pi's footer. */
+export function formatPathLabel(cwd: string, branch: string | null, sessionName: string | undefined): string {
+	let label = branch ? `${cwd} (${branch})` : cwd;
+	if (sessionName) label += ` • ${sessionName}`;
+	return label;
+}
+
+/** Remove control characters from text set by other extensions with setStatus(). */
+export function sanitizeStatusText(text: string): string {
+	return text
+		.replace(/[\r\n\t]/g, " ")
+		.replace(/ +/g, " ")
+		.trim();
 }
