@@ -11,10 +11,11 @@
  * login (for example Claude Pro/Max or Kimi Coding) it gets a "(sub)" label so
  * it is clear the dollar figure is an estimate, not a charge.
  *
- * On narrow terminals the path is dropped first, then the token counts, so the
- * model, context and cost stay visible. Extension status lines are appended on
- * the same line when there is room. The final line is cut with "..." only when
- * even the required parts do not fit.
+ * Token counts have priority over the path on narrow terminals: the line tries
+ * both, then the token counts only, then the path only, so the model, context
+ * and cost stay visible. Extension status lines are appended on the same line
+ * when there is room. The final line is cut with "..." only when even the
+ * required parts do not fit.
  *
  * After editing this file, run /reload in pi.
  */
@@ -24,16 +25,15 @@ import type { Component } from "@earendil-works/pi-tui";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
 	billingLabel,
-	chooseOptionalSegments,
 	collectSessionUsage,
 	contextColor,
 	FOOTER_SEPARATOR,
-	FOOTER_SEPARATOR_WIDTH,
 	formatContext,
 	formatCost,
 	formatCwdForFooter,
 	formatPathLabel,
 	formatTokenStats,
+	planFooterLayout,
 	sanitizeStatusText,
 } from "./format.ts";
 
@@ -54,7 +54,8 @@ export default function (pi: ExtensionAPI) {
 			const unsubscribe = footerData.onBranchChange(() => tui.requestRender());
 
 			// The footer renders on every frame, so cache the expensive session reads
-			// and only recompute when the session moves to a new leaf or model.
+			// and only recompute when the session moves to a new leaf or model. Session
+			// entries are append-only and every append moves the leaf.
 			let cachedLeafId: string | null | undefined;
 			let cachedSessionUsage: ReturnType<typeof collectSessionUsage> | undefined;
 			let cachedContextKey: string | undefined;
@@ -119,43 +120,40 @@ export default function (pi: ExtensionAPI) {
 					const cwd = formatCwdForFooter(sessionManager.getCwd(), home);
 					const pathLabel = formatPathLabel(cwd, footerData.getGitBranch(), sessionManager.getSessionName());
 
-					const modelWidth = visibleWidth(modelLabel);
-					const contextWidth = visibleWidth(contextLabel);
-					const costWidth = visibleWidth(costText);
-					const requiredWidth = modelWidth + contextWidth + costWidth;
-					const requiredFits = requiredWidth + FOOTER_SEPARATOR_WIDTH * 2 <= width;
-					const included = requiredFits
-						? chooseOptionalSegments(
-								requiredWidth,
-								{ stats: visibleWidth(statsLabel), path: visibleWidth(pathLabel) },
-								width,
-							)
-						: [];
+					const statuses = Array.from(footerData.getExtensionStatuses().entries())
+						.sort(([first], [second]) => first.localeCompare(second))
+						.map(([, text]) => sanitizeStatusText(text))
+						.filter((text) => text.length > 0);
+					const statusesText = statuses.join(" ");
 
-					let modelText = modelLabel;
-					if (!requiredFits) {
-						const availableForModel = width - contextWidth - costWidth - FOOTER_SEPARATOR_WIDTH * 2;
-						modelText = availableForModel >= 4 ? truncateToWidth(modelLabel, availableForModel, "...") : "";
+					const layout = planFooterLayout(width, {
+						model: visibleWidth(modelLabel),
+						context: visibleWidth(contextLabel),
+						stats: visibleWidth(statsLabel),
+						path: visibleWidth(pathLabel),
+						cost: visibleWidth(costText),
+						statuses: visibleWidth(statusesText),
+					});
+
+					let modelText = "";
+					if (layout.includeModel) {
+						modelText =
+							layout.modelWidth < visibleWidth(modelLabel)
+								? truncateToWidth(modelLabel, layout.modelWidth, "...")
+								: modelLabel;
 					}
 
 					const parts: string[] = [];
 					if (modelText.length > 0) parts.push(dim(modelText));
 					parts.push(theme.fg(contextColor(percent), contextLabel));
-					if (included.includes("stats")) parts.push(dim(statsLabel));
-					if (included.includes("path")) parts.push(dim(pathLabel));
+					if (layout.included.includes("stats")) parts.push(dim(statsLabel));
+					if (layout.included.includes("path")) parts.push(dim(pathLabel));
 					parts.push(dim(costText));
 					let line = parts.join(dim(FOOTER_SEPARATOR));
 
-					const statuses = Array.from(footerData.getExtensionStatuses().entries())
-						.sort(([first], [second]) => first.localeCompare(second))
-						.map(([, text]) => sanitizeStatusText(text))
-						.filter((text) => text.length > 0);
-					if (statuses.length > 0) {
-						const remaining = width - visibleWidth(line) - FOOTER_SEPARATOR_WIDTH;
-						if (remaining > 0) {
-							const statusText = truncateToWidth(statuses.join(" "), remaining, "...");
-							if (statusText.length > 0) line += dim(FOOTER_SEPARATOR) + dim(statusText);
-						}
+					if (layout.statusWidth > 0) {
+						const statusText = truncateToWidth(statusesText, layout.statusWidth, "...");
+						if (statusText.length > 0) line += dim(FOOTER_SEPARATOR) + dim(statusText);
 					}
 
 					return [truncateToWidth(line, width, dim("..."))];

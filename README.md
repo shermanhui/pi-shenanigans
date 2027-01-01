@@ -50,9 +50,9 @@ deepseek/deepseek-v4.1-flash-1214 high | ctx 2.0% 20k/1.0M auto | ↑46k ↓9.7k
 - `↑` is input tokens sent to the model, `↓` is output tokens generated, `R` is tokens read from the prompt cache, and `W` is tokens written to it. `cache ... last` is the cache hit rate of the latest model reply, not the average over the session. The rate stays hidden until the session has used the cache.
 - The path is relative to home, with the git branch in parentheses and the session name after a bullet when there is one.
 - The cost is the session total, with 4 decimals below $0.10 and 3 above. On a subscription-backed login, such as Claude Pro/Max or Kimi Coding, it adds `(sub)` to remind you the dollar figure is an estimate and not a charge.
-- On a narrow terminal the path is dropped first, then the token counts, so the model, context and cost stay visible. Statuses other extensions set with `setStatus()` follow the cost on the same line when there is room. The line is cut with `...` only when even the model, context and cost do not fit.
+- Token counts have priority over the path on narrow terminals: the line tries both, then the token counts only, then the path only, so the model, context and cost stay visible. Statuses other extensions set with `setStatus()` follow the cost on the same line when there is room. The line is cut with `...` only when even the model, context and cost do not fit.
 
-The status line replaces the built-in footer, so pi's usual path and stats line is not shown while it is enabled. Disable the extension in `pi config` to get the built-in footer back.
+The status line replaces the built-in footer, so pi's usual path and stats line is not shown while it is enabled. Compared with the built-in footer, it does not show the provider prefix when more than one provider is configured, does not show the `→ routed model` arrow for virtual models, and does not show Radius `(sub)` or `(payg)` labels. Disable the extension in `pi config` to get the built-in footer back.
 
 ## Install
 

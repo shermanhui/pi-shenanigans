@@ -1,6 +1,8 @@
 /**
  * Pure formatting helpers for the status line footer. Kept free of pi imports
- * so the tests can run with plain Node.
+ * so the tests can run with plain Node. formatTokens, formatCwdForFooter and
+ * sanitizeStatusText copy the matching helpers in pi's built-in footer so the
+ * two footers format the same values.
  */
 
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -132,6 +134,67 @@ export function chooseOptionalSegments(
 	return [];
 }
 
+export interface FooterWidths {
+	model: number;
+	context: number;
+	stats: number;
+	path: number;
+	cost: number;
+	statuses: number;
+}
+
+export interface FooterLayout {
+	includeModel: boolean;
+	/** Visible width available for the model label, smaller than its full width when it must be cut. */
+	modelWidth: number;
+	included: OptionalFooterSegment[];
+	/** Visible width available for statuses from other extensions, 0 when there is no room. */
+	statusWidth: number;
+	/** Visible width of the main line before statuses. */
+	mainWidth: number;
+}
+
+/**
+ * Fit the footer into the terminal width: model, context and cost are kept,
+ * token counts have priority over the path, and the model is shortened only
+ * when the required parts do not fit.
+ */
+export function planFooterLayout(width: number, widths: FooterWidths): FooterLayout {
+	const requiredWidth = widths.model + widths.context + widths.cost;
+	const requiredFits = requiredWidth + FOOTER_SEPARATOR_WIDTH * 2 <= width;
+	let includeModel = true;
+	let modelWidth = widths.model;
+	let included: OptionalFooterSegment[] = [];
+
+	if (requiredFits) {
+		included = chooseOptionalSegments(requiredWidth, { stats: widths.stats, path: widths.path }, width);
+	} else {
+		const availableForModel = width - widths.context - widths.cost - FOOTER_SEPARATOR_WIDTH * 2;
+		if (availableForModel >= 4) {
+			modelWidth = availableForModel;
+		} else {
+			includeModel = false;
+			modelWidth = 0;
+		}
+	}
+
+	const segmentCount = (includeModel ? 1 : 0) + 1 + included.length + 1;
+	const optionalWidth = included.reduce(
+		(sum, segment) => sum + (segment === "stats" ? widths.stats : widths.path),
+		0,
+	);
+	const mainWidth =
+		(includeModel ? modelWidth : 0) +
+		widths.context +
+		optionalWidth +
+		widths.cost +
+		FOOTER_SEPARATOR_WIDTH * (segmentCount - 1);
+	const remainingForStatuses = width - mainWidth - FOOTER_SEPARATOR_WIDTH;
+	const statusWidth = widths.statuses > 0 && remainingForStatuses > 0 ? remainingForStatuses : 0;
+
+	return { includeModel, modelWidth, included, statusWidth, mainWidth };
+}
+
 /**
  * Sum every usage record in the session, the same entries pi's built-in footer
  * counts, and keep the cache hit rate of the latest assistant reply.
@@ -191,7 +254,7 @@ export function formatPathLabel(cwd: string, branch: string | null, sessionName:
 	return label;
 }
 
-/** Remove control characters from text set by other extensions with setStatus(). */
+/** Replace newlines, tabs and extra spaces in text set by other extensions with setStatus(). */
 export function sanitizeStatusText(text: string): string {
 	return text
 		.replace(/[\r\n\t]/g, " ")

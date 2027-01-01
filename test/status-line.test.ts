@@ -12,6 +12,7 @@ import {
 	formatPathLabel,
 	formatTokens,
 	formatTokenStats,
+	planFooterLayout,
 	sanitizeStatusText,
 } from "../extensions/status-line/format.ts";
 
@@ -76,6 +77,69 @@ test("chooseOptionalSegments keeps required parts and prefers tokens over the pa
 	assert.deepEqual(chooseOptionalSegments(30, { stats: 20, path: 5 }, 44), ["path"]);
 	assert.deepEqual(chooseOptionalSegments(30, { stats: 10, path: 0 }, 50), ["stats"]);
 	assert.deepEqual(chooseOptionalSegments(30, { stats: 0, path: 0 }, 100), []);
+});
+
+test("planFooterLayout chooses optional parts by width", () => {
+	const widths = { model: 30, context: 20, stats: 10, path: 10, cost: 8, statuses: 0 };
+
+	assert.deepEqual(planFooterLayout(200, widths), {
+		includeModel: true,
+		modelWidth: 30,
+		included: ["stats", "path"],
+		statusWidth: 0,
+		mainWidth: 90,
+	});
+	assert.deepEqual(planFooterLayout(85, widths), {
+		includeModel: true,
+		modelWidth: 30,
+		included: ["stats"],
+		statusWidth: 0,
+		mainWidth: 77,
+	});
+	assert.deepEqual(planFooterLayout(75, widths), {
+		includeModel: true,
+		modelWidth: 30,
+		included: [],
+		statusWidth: 0,
+		mainWidth: 64,
+	});
+});
+
+test("planFooterLayout shrinks or drops the model only when required parts do not fit", () => {
+	const widths = { model: 30, context: 20, stats: 10, path: 10, cost: 8, statuses: 0 };
+	assert.deepEqual(planFooterLayout(60, widths), {
+		includeModel: true,
+		modelWidth: 26,
+		included: [],
+		statusWidth: 0,
+		mainWidth: 60,
+	});
+	assert.deepEqual(planFooterLayout(30, widths), {
+		includeModel: false,
+		modelWidth: 0,
+		included: [],
+		statusWidth: 0,
+		mainWidth: 31,
+	});
+});
+
+test("planFooterLayout keeps a short path when longer token stats do not fit", () => {
+	const layout = planFooterLayout(44, {
+		model: 10,
+		context: 10,
+		stats: 20,
+		path: 5,
+		cost: 10,
+		statuses: 0,
+	});
+	assert.deepEqual(layout.included, ["path"]);
+	assert.equal(layout.mainWidth, 44);
+});
+
+test("planFooterLayout gives statuses leftover room only", () => {
+	const widths = { model: 10, context: 10, stats: 0, path: 0, cost: 5, statuses: 4 };
+	assert.equal(planFooterLayout(60, widths).statusWidth, 26);
+	assert.equal(planFooterLayout(33, widths).statusWidth, 0);
 });
 
 test("collectSessionUsage sums every usage record", () => {
@@ -194,6 +258,6 @@ test("formatPathLabel adds the branch and session name", () => {
 	assert.equal(formatPathLabel("~/Workspace/inventoria", null, undefined), "~/Workspace/inventoria");
 });
 
-test("sanitizeStatusText removes control characters and extra spaces", () => {
+test("sanitizeStatusText normalizes newlines, tabs and extra spaces", () => {
 	assert.equal(sanitizeStatusText(" a\r\nb\t\tc  d "), "a b c d");
 });
